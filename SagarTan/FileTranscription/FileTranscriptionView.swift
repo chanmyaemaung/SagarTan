@@ -14,9 +14,14 @@ struct FileTranscriptionView: View {
     @State private var player = SegmentPlayer()
     @State private var notice: String?
     @State private var noticeTask: Task<Void, Never>?
-    /// Set when the model changes under a finished transcript, to offer running it again.
-    @State private var rerunModel: ASRModel?
+    /// Set when the model or speaker setting changes under a finished transcript, to offer running it again.
+    @State private var askRerun = false
+    /// The speaker being renamed, and the name typed so far.
+    @State private var renaming: Int?
+    @State private var nameDraft = ""
     @State private var correctionError: String?
+    /// The Antigravity document shown in a sheet.
+    @State private var shownDocument: AgyDocument?
 
     private var job: FileTranscription { controller.files }
     private var readyModels: [ASRModel] { ASRModel.all.filter { controller.models.readyIDs.contains($0.id) } }
@@ -26,14 +31,25 @@ struct FileTranscriptionView: View {
         Binding(get: { controller.fileModel?.id ?? "" }, set: { id in
             guard id != controller.fileModel?.id else { return }
             controller.fileModelID = id
-            if canRerun, let model = controller.fileModel { rerunModel = model }
+            if canRerun { askRerun = true }
         })
     }
 
-    /// A file is open, idle, and was last transcribed with a different model than the picker shows.
+    /// Speaker setting as it will apply: off while the speaker model isn't downloaded.
+    private var effectiveSpeakers: Int { CAMPPlusEmbedder.bundledURL != nil ? controller.fileSpeakers : -1 }
+
+    private var speakerSelection: Binding<Int> {
+        Binding(get: { controller.fileSpeakers }, set: { value in
+            guard value != controller.fileSpeakers else { return }
+            controller.fileSpeakers = value
+            if canRerun { askRerun = true }
+        })
+    }
+
+    /// A file is open, idle, and was last transcribed with a different model or speaker setting.
     private var canRerun: Bool {
         guard job.fileURL != nil, !job.isBusy, !job.isCorrecting, job.phase != .idle else { return false }
-        return job.model?.id != controller.fileModel?.id
+        return job.model?.id != controller.fileModel?.id || job.speakerSetting != effectiveSpeakers
     }
 
     private var hasTranscript: Bool { job.segments.contains { !$0.text.isEmpty } }
@@ -58,20 +74,33 @@ struct FileTranscriptionView: View {
                 if case .success(let url) = result { open(url) }
             }
             .onDisappear { player.stop() }
+            .sheet(item: $shownDocument) { kind in
+                DocumentSheet(job: job, kind: kind, agy: controller.agy, baseName: baseName)
+            }
             .alert("Couldn't Fix Text", isPresented: correctionErrorPresented) {
-                Button("Open Antigravity Settings") { controller.pane = .antigravity }
+                Button("Open Gemini Settings") { controller.pane = .antigravity }
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(correctionError ?? "")
             }
-            .confirmationDialog(rerunTitle, isPresented: rerunPresented, titleVisibility: .visible) {
+            .confirmationDialog("Transcribe the file again?", isPresented: $askRerun, titleVisibility: .visible) {
                 Button("Transcribe Again", action: rerun)
                     .keyboardShortcut(.defaultAction)
                 Button("Not Now", role: .cancel) {}
             } message: {
-                Text(hasTranscript
-                     ? "This replaces the current transcript, including any edits you made."
-                     : "The file will be transcribed from the start.")
+                Text("With \(controller.fileModel?.name ?? "this model"), speakers \(Self.speakerLabel(effectiveSpeakers).lowercased()). "
+                     + (hasTranscript ? "This replaces the current transcript, including any edits you made."
+                                      : "The file will be transcribed from the start."))
+            }
+            .alert("Rename \(renaming.map(job.speakerName) ?? "Speaker")", isPresented: renamingPresented) {
+                TextField("Name", text: $nameDraft)
+                Button("Rename") {
+                    if let renaming { job.speakerNames[renaming] = nameDraft.trimmingCharacters(in: .whitespaces) }
+                }
+                .keyboardShortcut(.defaultAction)
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Shown in the transcript, exports and AI notes. Leave empty for the default name.")
             }
     }
 
@@ -128,9 +157,14 @@ struct FileTranscriptionView: View {
             } else {
                 chooseButton("Choose File…")
                     .keyboardShortcut("o")
-                modelPicker
-                    .fixedSize()
-                    .padding(.top, 4)
+                VStack(alignment: .trailing, spacing: 8) {
+                    modelPicker
+                    Picker("Speakers", selection: speakerSelection) { speakerOptions }
+                        .pickerStyle(.menu)
+                        .help("Mark who is talking: Person 1, Person 2…")
+                }
+                .fixedSize()
+                .padding(.top, 4)
             }
         }
         .padding(40)
@@ -146,9 +180,16 @@ struct FileTranscriptionView: View {
         @Bindable var job = job
         return ScrollViewReader { proxy in
             List {
+                let speakers = job.speakers
                 ForEach($job.segments) { $segment in
                     SegmentRow(segment: $segment,
                                isPlaying: player.playingID == segment.id,
+                               speakers: speakers,
+                               name: job.speakerName,
+                               rename: { speaker in
+                                   nameDraft = job.speakerNames[speaker] ?? ""
+                                   renaming = speaker
+                               },
                                play: { play(segment) })
                         .id(segment.id)
                 }
@@ -175,8 +216,13 @@ struct FileTranscriptionView: View {
                 case _ where job.isCorrecting:
                     ProgressView(value: job.correctionProgress)
                         .frame(width: 160)
-                        .accessibilityLabel("Antigravity correction progress")
-                    Text("Fixing text with Antigravity…")
+                        .accessibilityLabel("Text correction progress")
+                    Text("Fixing text with \(controller.agy.providerName)…")
+                case .loading where job.speakerProgress != nil:
+                    ProgressView(value: job.speakerProgress ?? 0)
+                        .frame(width: 160)
+                        .accessibilityLabel("Speaker detection progress")
+                    Text("Finding speakers…")
                 case .loading:
                     ProgressView().controlSize(.small)
                     Text("Loading audio and model…")
@@ -192,7 +238,9 @@ struct FileTranscriptionView: View {
                     }
                 default:
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                    Text("\(job.segments.count) segments · \(Self.clock(job.duration))")
+                    Text(job.speakers.isEmpty
+                         ? "\(job.segments.count) segments · \(Self.clock(job.duration))"
+                         : "\(job.segments.count) segments · \(job.speakers.count) \(job.speakers.count == 1 ? "speaker" : "speakers") · \(Self.clock(job.duration))")
                 }
             }
             if job.isCorrecting {
@@ -243,6 +291,19 @@ struct FileTranscriptionView: View {
             }
         }
 
+        if !readyModels.isEmpty {
+            ToolbarItem(placement: .navigation) {
+                Menu {
+                    Picker("Speakers", selection: speakerSelection) { speakerOptions }
+                        .pickerStyle(.inline)
+                } label: {
+                    Label("Speakers", systemImage: effectiveSpeakers >= 0 ? "person.2.fill" : "person.2")
+                }
+                .help("Speakers: \(Self.speakerLabel(effectiveSpeakers))")
+                .disabled(job.isBusy || job.isCorrecting)
+            }
+        }
+
         if job.phase != .idle {
             ToolbarItemGroup(placement: .primaryAction) {
                 Menu {
@@ -272,23 +333,29 @@ struct FileTranscriptionView: View {
 
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    Button("Fix Text with Antigravity", systemImage: "sparkles", action: correct)
+                    Button("Fix Text with \(controller.agy.providerName)", systemImage: "sparkles", action: correct)
                     Button("Restore Original Text", systemImage: "arrow.uturn.backward") {
                         job.restoreOriginalText()
                         flash("Restored original text")
                     }
                     .disabled(job.textBeforeCorrection == nil || job.isCorrecting)
                     Divider()
-                    Button("Antigravity Settings…") { controller.pane = .antigravity }
+                    ForEach(AgyDocument.allCases) { kind in
+                        Button(kind.title, systemImage: kind.systemImage) { showDocument(kind) }
+                    }
+                    Divider()
+                    Button("Gemini Settings…") { controller.pane = .antigravity }
                 } label: {
                     Label("Fix Text", systemImage: "sparkles")
                 } primaryAction: {
                     correct()
                 }
-                .help(controller.agy.isOnline
-                      ? "Fix recognition mistakes with Antigravity"
-                      : "Antigravity needs an internet connection")
-                .disabled(!hasTranscript || job.isBusy || job.isCorrecting || !controller.agy.isOnline)
+                .help(controller.agy.isAvailable
+                      ? "Fix recognition mistakes with \(controller.agy.providerName)"
+                      : controller.agy.unavailableReason)
+                .disabled(!hasTranscript || job.isBusy || job.isCorrecting || !controller.agy.isAvailable)
+                // A toolbar Menu's NSMenu items keep their first enabled state; rebuild it when Restore or the provider can change.
+                .id("\(job.textBeforeCorrection == nil)-\(controller.agy.provider.rawValue)")
             }
 
             if canRerun, let model = controller.fileModel {
@@ -319,19 +386,30 @@ struct FileTranscriptionView: View {
         return false
     }
 
-    private var rerunTitle: String {
-        "Transcribe again with \(rerunModel?.name ?? "this model")?"
+    private var renamingPresented: Binding<Bool> {
+        Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })
     }
 
-    private var rerunPresented: Binding<Bool> {
-        Binding(get: { rerunModel != nil }, set: { if !$0 { rerunModel = nil } })
+    @ViewBuilder private var speakerOptions: some View {
+        Text("Off").tag(-1)
+        Text("Detect Automatically").tag(0)
+        Divider()
+        ForEach(2...8, id: \.self) { Text("\($0) People").tag($0) }
+    }
+
+    static func speakerLabel(_ setting: Int) -> String {
+        switch setting {
+        case ..<0: "Off"
+        case 0: "Detect Automatically"
+        default: "\(setting) People"
+        }
     }
 
     private var correctionErrorPresented: Binding<Bool> {
         Binding(get: { correctionError != nil }, set: { if !$0 { correctionError = nil } })
     }
 
-    /// Fixes the transcript with Antigravity. Only ever runs from this button, never on its own.
+    /// Fixes the transcript with the chosen AI provider. Only ever runs from this button, never on its own.
     private func correct() {
         job.startCorrection(with: controller.agy) { result in
             switch result {
@@ -342,8 +420,22 @@ struct FileTranscriptionView: View {
         }
     }
 
+    /// Shows the document of `kind`, writing it first unless one from this exact transcript exists.
+    private func showDocument(_ kind: AgyDocument) {
+        let document = job.documents[kind]
+        if document == nil || document?.source != job.documentSource || document?.isFailed == true
+            || document?.language != controller.agy.documentLanguage {
+            job.writeDocument(kind, with: controller.agy)
+        }
+        shownDocument = kind
+    }
+
+    private var baseName: String {
+        job.fileURL?.deletingPathExtension().lastPathComponent ?? "Transcript"
+    }
+
     private func rerun() {
-        rerunModel = nil
+        askRerun = false
         guard let url = job.fileURL else { return }
         open(url)
     }
@@ -386,7 +478,7 @@ struct FileTranscriptionView: View {
     private func copy(_ option: TranscriptFormat) {
         format = option
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(option.render(job.segments), forType: .string)
+        NSPasteboard.general.setString(option.render(job.segments, speakerNames: job.speakerNames), forType: .string)
         flash("Copied as \(option.label)")
     }
 
@@ -399,7 +491,7 @@ struct FileTranscriptionView: View {
         panel.directoryURL = job.fileURL?.deletingLastPathComponent()
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            try option.render(job.segments).write(to: url, atomically: true, encoding: .utf8)
+            try option.render(job.segments, speakerNames: job.speakerNames).write(to: url, atomically: true, encoding: .utf8)
             flash("Saved \(url.lastPathComponent)")
         } catch {
             NSAlert(error: error).runModal()
@@ -428,11 +520,16 @@ struct FileTranscriptionView: View {
     }
 }
 
-/// One subtitle line: play it, see when it is, fix its text.
+/// One subtitle line: play it, see when it is and who said it, fix its text.
 private struct SegmentRow: View {
     @Binding var segment: TranscriptSegment
     let isPlaying: Bool
+    let speakers: [Int]
+    let name: (Int) -> String
+    let rename: (Int) -> Void
     let play: () -> Void
+
+    private static let palette: [Color] = [.blue, .orange, .green, .purple, .pink, .teal, .brown, .indigo]
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -452,11 +549,40 @@ private struct SegmentRow: View {
                 .frame(width: 104, alignment: .leading)
                 .accessibilityLabel("From \(Self.time(segment.start)) to \(Self.time(segment.end))")
 
+            if let speaker = segment.speaker { speakerChip(speaker) }
+
             TextField("No speech", text: $segment.text, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.body)
         }
         .padding(.vertical, 4)
+    }
+
+    /// Who said this line; the menu moves it to another speaker or renames this one.
+    private func speakerChip(_ speaker: Int) -> some View {
+        let color = Self.palette[speaker % Self.palette.count]
+        return Menu {
+            ForEach(speakers, id: \.self) { other in
+                Toggle(name(other), isOn: Binding(get: { other == speaker }, set: { if $0 { segment.speaker = other } }))
+            }
+            Button("New Speaker") { segment.speaker = (speakers.max() ?? -1) + 1 }
+            Divider()
+            Button("Rename \(name(speaker))…") { rename(speaker) }
+        } label: {
+            Text(name(speaker))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(color.opacity(0.14), in: .capsule)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Spoken by \(name(speaker)). Click to change or rename.")
+        .accessibilityLabel("Speaker: \(name(speaker))")
     }
 
     /// `m:ss.t`, compact enough for a column.

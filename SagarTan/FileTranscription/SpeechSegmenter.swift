@@ -6,6 +6,16 @@ nonisolated struct TranscriptSegment: Identifiable, Hashable, Sendable {
     let start: Double
     let end: Double
     var text: String
+    /// Who said it (0-based), when speaker detection ran.
+    var speaker: Int? = nil
+}
+
+extension TranscriptSegment {
+    /// "Person 1", or the name the user gave that speaker.
+    nonisolated static func speakerName(_ speaker: Int, names: [Int: String]) -> String {
+        let name = names[speaker]?.trimmingCharacters(in: .whitespaces) ?? ""
+        return name.isEmpty ? "Person \(speaker + 1)" : name
+    }
 }
 
 /// Splits long audio into short utterances at pauses, so each fits the models and gets a subtitle timestamp.
@@ -72,7 +82,9 @@ nonisolated enum SpeechSegmenter {
                 let cut = (searchFrom...frame).min { levels[$0] < levels[$1] } ?? frame
                 ranges.append(s..<cut)
                 start = cut
-                lastVoiced = cut
+                // Speech after the cut still counts: measuring the next pause from the cut would close
+                // the new segment at the cut and drop everything said since.
+                lastVoiced = max(lastVoiced, cut)
             }
             frame += 1
         }
@@ -100,14 +112,29 @@ nonisolated enum TranscriptFormat: String, CaseIterable, Identifiable, Sendable 
     var label: String { self == .text ? "Text" : "SRT" }
     var fileExtension: String { rawValue == "text" ? "txt" : "srt" }
 
-    func render(_ segments: [TranscriptSegment]) -> String {
+    /// With speakers, Text gives one paragraph per turn ("Person 1: …") and SRT prefixes each cue.
+    func render(_ segments: [TranscriptSegment], speakerNames: [Int: String] = [:]) -> String {
         let spoken = segments.filter { !$0.text.isEmpty }
+        func name(_ s: Int) -> String { TranscriptSegment.speakerName(s, names: speakerNames) }
         switch self {
         case .text:
-            return spoken.map(\.text).joined(separator: "\n")
+            guard spoken.contains(where: { $0.speaker != nil }) else { return spoken.map(\.text).joined(separator: "\n") }
+            var paragraphs: [(speaker: Int?, lines: [String])] = []
+            for segment in spoken {
+                if let last = paragraphs.last, last.speaker == segment.speaker {
+                    paragraphs[paragraphs.count - 1].lines.append(segment.text)
+                } else {
+                    paragraphs.append((segment.speaker, [segment.text]))
+                }
+            }
+            return paragraphs.map { paragraph in
+                let text = paragraph.lines.joined(separator: " ")
+                return paragraph.speaker.map { "\(name($0)): \(text)" } ?? text
+            }.joined(separator: "\n\n")
         case .srt:
             return spoken.enumerated().map { index, segment in
-                "\(index + 1)\n\(Self.timestamp(segment.start)) --> \(Self.timestamp(segment.end))\n\(segment.text)\n"
+                let text = segment.speaker.map { "\(name($0)): \(segment.text)" } ?? segment.text
+                return "\(index + 1)\n\(Self.timestamp(segment.start)) --> \(Self.timestamp(segment.end))\n\(text)\n"
             }.joined(separator: "\n")
         }
     }

@@ -7,3 +7,5 @@ __pycache__/
 build/
 build.sh
 website/
+# Bundled speaker model, fetched by scripts/fetch-speaker-model.sh
+SagarTan/Speakers/Model/

@@ -3,9 +3,9 @@ import SwiftUI
 
 /// Where the main window's sidebar points.
 enum AppPane: String, CaseIterable, Identifiable {
-    case transcribe, general, models, antigravity, permissions
+    case transcribe, general, models, cleanup, antigravity, permissions
 
-    static let settings: [AppPane] = [.general, .models, .antigravity, .permissions]
+    static let settings: [AppPane] = [.general, .models, .cleanup, .antigravity, .permissions]
 
     var id: Self { self }
     var title: String {
@@ -13,7 +13,8 @@ enum AppPane: String, CaseIterable, Identifiable {
         case .transcribe: "Transcribe File"
         case .general: "General"
         case .models: "Models"
-        case .antigravity: "Antigravity"
+        case .cleanup: "Dictation Cleanup"
+        case .antigravity: "Gemini"
         case .permissions: "Permissions"
         }
     }
@@ -22,6 +23,7 @@ enum AppPane: String, CaseIterable, Identifiable {
         case .transcribe: "waveform.badge.plus"
         case .general: "gearshape"
         case .models: "waveform"
+        case .cleanup: "text.badge.checkmark"
         case .antigravity: "sparkles"
         case .permissions: "lock.shield"
         }
@@ -34,11 +36,14 @@ struct MainWindowView: View {
     @Bindable var controller: DictationController
     @State private var permissions = PermissionStatus()
     @Environment(\.openWindow) private var openWindow
+    /// Always both columns: the sidebar toggle is removed, so a sidebar dragged shut (and remembered
+    /// by the window) could not be brought back.
+    @State private var columns = NavigationSplitViewVisibility.all
 
     private var pane: AppPane { controller.pane ?? .general }
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns) {
             List(selection: $controller.pane) {
                 Section {
                     row(.transcribe)
@@ -55,6 +60,9 @@ struct MainWindowView: View {
                 case .transcribe: FileTranscriptionView(controller: controller)
                 case .general: GeneralPane(controller: controller)
                 case .models: ModelsPane(controller: controller)
+                case .cleanup: CleanupPane(agy: controller.agy, models: controller.models,
+                                           showModels: { controller.pane = .models },
+                                           showOnline: { controller.pane = .antigravity })
                 case .antigravity: AntigravityPane(agy: controller.agy)
                 case .permissions: PermissionsPane(status: permissions, comeBack: bringToFront)
                 }
@@ -62,6 +70,9 @@ struct MainWindowView: View {
             .navigationTitle(pane.title)
         }
         .frame(minWidth: 780, minHeight: 540)
+        .onChange(of: columns) { _, new in
+            if new != .all { columns = .all }
+        }
         .onAppear {
             if controller.pane == nil {
                 controller.pane = controller.models.readyIDs.isEmpty ? .models
@@ -161,6 +172,14 @@ private struct ModelsPane: View {
                     ModelRow(model: model, controller: controller)
                 }
             }
+
+            Section {
+                ModelRow(model: .gemmaText, controller: controller)
+            } header: {
+                Text("Clean Up Text (Experimental)")
+            } footer: {
+                Text("Optional. Turn it on in Settings › Dictation Cleanup to clean up dictation offline, instead of sending it to Gemini.")
+            }
         }
         .formStyle(.grouped)
     }
@@ -173,11 +192,15 @@ private struct ModelRow: View {
 
     private var manager: ModelManager { controller.models }
     private var ready: Bool { manager.readyIDs.contains(model.id) }
-    private var inUse: Bool { ready && controller.selectedModelID == model.id }
+    private var inUse: Bool {
+        guard ready else { return false }
+        return model.isSpeech ? controller.selectedModelID == model.id : controller.agy.isEnabled && controller.agy.cleaner == .gemma
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: ready ? "waveform.circle.fill" : "waveform.circle")
+            Image(systemName: model.isSpeech ? (ready ? "waveform.circle.fill" : "waveform.circle")
+                                             : (ready ? "text.badge.checkmark" : "text.badge.plus"))
                 .font(.title)
                 .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(ready ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
@@ -215,12 +238,15 @@ private struct ModelRow: View {
         .padding(.vertical, 6)
         .animation(.snappy, value: manager.phase(model))
         .onChange(of: manager.readyIDs) { old, new in
-            guard !old.contains(model.id), new.contains(model.id) else { return }
+            guard model.isSpeech, !old.contains(model.id), new.contains(model.id) else { return }
             if !new.contains(controller.selectedModelID) { controller.selectedModelID = model.id }
             controller.preload()
         }
         .confirmationDialog("Delete \(model.name)?", isPresented: $confirmingDelete) {
-            Button("Delete", role: .destructive) { manager.delete(model) }
+            Button("Delete", role: .destructive) {
+                if !model.isSpeech { controller.agy.unloadGemma() }
+                manager.delete(model)
+            }
         } message: {
             Text("This frees \(model.approxSize). You can download it again at any time.")
         }
@@ -251,9 +277,10 @@ private struct ModelRow: View {
                 .buttonStyle(.glass)
         } else if ready {
             HStack(spacing: 8) {
-                if !inUse {
+                if model.isSpeech, !inUse {
                     Button("Use") { controller.selectedModelID = model.id }
                         .buttonStyle(.glass)
+                        .help("Use for dictation")
                 }
                 Menu {
                     Button("Show in Finder", systemImage: "folder") {

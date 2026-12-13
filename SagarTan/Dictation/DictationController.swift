@@ -40,6 +40,11 @@ final class DictationController {
         didSet { UserDefaults.standard.set(fileModelID, forKey: "fileModel") }
     }
 
+    /// Speaker labels for files: -1 off, 0 work out how many people, n that many.
+    var fileSpeakers: Int {
+        didSet { UserDefaults.standard.set(fileSpeakers, forKey: "fileSpeakers") }
+    }
+
     /// The file model if it's downloaded, otherwise the dictation model.
     var fileModel: ASRModel? {
         if let model = ASRModel.find(fileModelID), models.readyIDs.contains(model.id) { return model }
@@ -77,6 +82,7 @@ final class DictationController {
         selectedModelID = UserDefaults.standard.string(forKey: "selectedModel") ?? ASRModel.all[0].id
         fileModelID = UserDefaults.standard.string(forKey: "fileModel")
             ?? UserDefaults.standard.string(forKey: "selectedModel") ?? ASRModel.all[0].id
+        fileSpeakers = UserDefaults.standard.object(forKey: "fileSpeakers") as? Int ?? 0
 
         hotkeys.shortcut = shortcut
         hotkeys.onTrigger = { [weak self] in self?.toggle() }
@@ -90,6 +96,7 @@ final class DictationController {
             MainActor.assumeIsolated {
                 self?.transcriber.unload()
                 self?.fileTranscriber.unload()
+                self?.agy.unloadGemma()
             }
         }
     }
@@ -99,9 +106,9 @@ final class DictationController {
         let model = fileModel
         if model?.id == selectedModelID {
             fileTranscriber.unload()
-            files.start(url, model: model, transcriber: transcriber)
+            files.start(url, model: model, transcriber: transcriber, speakers: fileSpeakers)
         } else {
-            files.start(url, model: model, transcriber: fileTranscriber)
+            files.start(url, model: model, transcriber: fileTranscriber, speakers: fileSpeakers)
         }
     }
 

@@ -58,6 +58,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 659380A130C5CB5B0089F9E2 /* Build configuration list for PBXNativeTarget "SagarTan" */;
 			buildPhases = (
+				65B5C0012F00000000000001 /* Check Speaker Model */,
 				6593809030C5CB5A0089F9E2 /* Sources */,
 				6593809130C5CB5A0089F9E2 /* Frameworks */,
 				6593809230C5CB5A0089F9E2 /* Resources */,
@@ -120,6 +121,26 @@
 			);
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		65B5C0012F00000000000001 /* Check Speaker Model */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			inputPaths = (
+				"$(SRCROOT)/SagarTan/Speakers/Model/wespeaker-campplus.pt",
+			);
+			name = "Check Speaker Model";
+			shellPath = /bin/sh;
+			shellScript = (
+				"# The speaker model is bundled into the app but not committed (66 MB).",
+				"if [ ! -f \"$SCRIPT_INPUT_FILE_0\" ]; then",
+				"  echo \"error: Speaker model missing. Run scripts/fetch-speaker-model.sh once, then build again.\"",
+				"  exit 1",
+				"fi",
+				"",
+			);
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		6593809030C5CB5A0089F9E2 /* Sources */ = {
@@ -255,7 +276,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 4;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = NO;
 				ENABLE_PREVIEWS = YES;
@@ -270,7 +291,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.6;
-				MARKETING_VERSION = 1.0.1;
+				MARKETING_VERSION = 1.0.5;
 				PRODUCT_BUNDLE_IDENTIFIER = app.myanmars.SagarTan;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -291,7 +312,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 4;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
@@ -306,7 +327,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.6;
-				MARKETING_VERSION = 1.0.1;
+				MARKETING_VERSION = 1.0.5;
 				PRODUCT_BUNDLE_IDENTIFIER = app.myanmars.SagarTan;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;

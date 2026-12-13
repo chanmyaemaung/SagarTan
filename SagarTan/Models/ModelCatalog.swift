@@ -1,6 +1,6 @@
 import Foundation
 
-/// A speech model the user can download from Hugging Face.
+/// A model the user can download from Hugging Face: a speech model, or Gemma for fixing text.
 struct ASRModel: Identifiable, Hashable {
     let id: String
     let name: String
@@ -12,7 +12,9 @@ struct ASRModel: Identifiable, Hashable {
     let approxSize: String
     let kind: Kind
 
-    nonisolated enum Kind: Hashable, Sendable { case conformer, raj(RajEngine.Variant), nara }
+    nonisolated enum Kind: Hashable, Sendable { case conformer, raj(RajEngine.Variant), nara, gemmaText }
+
+    /// Speech models, for the dictation and Transcribe File pickers.
 
     static let all: [ASRModel] = [
         ASRModel(
@@ -57,6 +59,25 @@ struct ASRModel: Identifiable, Hashable {
         ),
     ]
 
+    /// Gemma 3 270M fine-tuned on Burmese and English dictation cleanup,
+    /// which fixes dictated text on this Mac (Settings › Dictation Cleanup). Not a speech model.
+    static let gemmaText = ASRModel(
+        id: "gemma-3-270m-burmese-fix",
+        name: "Gemma 3 270M (SagarTan)",
+        summary: "Fixes dictated text on this Mac, without the internet: drops fillers, stutters and words you take back, writes lists and adds punctuation, in Burmese and English. Turn it on in Settings › Dictation Cleanup.",
+        repo: "saturngod/gemma-3-270m-burmese-fix-GGUF",
+        subfolder: "",
+        files: [GemmaText.modelFile],
+        approxSize: "292 MB",
+        kind: .gemmaText
+    )
+
+    /// Every model the Models pane offers.
+    static let downloadable = all + [gemmaText]
+
+    var isSpeech: Bool { kind != .gemmaText }
+
+    /// Finds a speech model.
     static func find(_ id: String) -> ASRModel? { all.first { $0.id == id } }
 
     func remoteURL(for file: String) -> URL {
@@ -75,6 +96,7 @@ struct ASRModel: Identifiable, Hashable {
         case .conformer: try ConformerCTC(directory: directory)
         case let .raj(variant): try RajEngine(directory: directory, variant: variant)
         case .nara: try NaraEngine(directory: directory)
+        case .gemmaText: throw GemmaText.GemmaError.failed("it is not a speech model")
         }
     }
 

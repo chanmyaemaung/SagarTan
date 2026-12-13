@@ -77,7 +77,7 @@ struct OverlayView: View {
         case let .error(msg): msg
         case .loading: "Loading model…"
         case .finishing where controller.liveText.isEmpty: "Transcribing…"
-        case .correcting where controller.liveText.isEmpty: "Correcting with Antigravity…"
+        case .correcting where controller.liveText.isEmpty: "Correcting with \(controller.agy.cleanerName)…"
         default: controller.liveText.isEmpty ? "Listening…" : controller.liveText
         }
     }

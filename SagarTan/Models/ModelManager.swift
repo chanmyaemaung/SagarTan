@@ -17,7 +17,7 @@ final class ModelManager {
     init() { refresh() }
 
     func refresh() {
-        readyIDs = Set(ASRModel.all.filter(\.isReady).map(\.id))
+        readyIDs = Set(ASRModel.downloadable.filter(\.isReady).map(\.id))
     }
 
     func phase(_ model: ASRModel) -> Phase { phases[model.id] ?? .idle }
